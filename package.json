@@ -15,7 +15,7 @@
     "@imgly/background-removal-node": "^1.4.5",
     "ffmpeg-static": "^5.3.0",
     "qrcode-terminal": "^0.12.0",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "whatsapp-web.js": "^1.34.8"
   },
   "devDependencies": {
@@ -23,7 +23,8 @@
   },
   "overrides": {
     "@imgly/background-removal-node": {
-      "sharp": "$sharp"
+      "sharp": "$sharp",
+      "zod": "^3.25.76"
     },
     "lodash": "^4.18.1",
     "archiver-utils": {
