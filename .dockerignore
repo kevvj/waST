@@ -1,0 +1,7 @@
+node_modules
+auth
+.env
+.git
+test
+ollama
+datos

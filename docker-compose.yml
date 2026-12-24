@@ -1,0 +1,56 @@
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      WHISPER_URL: http://whisper:9000
+      DATA_DIR: /app/datos
+      AVISOS_DIR: /avisos
+      AVISOS_GRUPO: ESOAMB PROYECT
+    volumes:
+      - ./auth:/app/auth
+      - ./datos:/app/datos
+      # Avisos que deja el tablero del equipo (~/seiton-equipo).
+      - /home/ubuntu/avisos-grupo:/avisos
+    mem_limit: 3g
+    depends_on: [ollama, whisper]
+    # Al actualizar, deja que termine la fila antes de apagarse.
+    stop_grace_period: 110s
+    logging:
+      options: { max-size: "5m", max-file: "2" }
+
+  # IA local para las respuestas del bot (modelo pequeño, en CPU).
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ./ollama:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: 24h
+      # 2 espacios: las tareas cortas (revisar, reaccionar) no borran lo que ya leyó la conversación.
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    mem_limit: 11g
+    # Baja prioridad de CPU: si el bot está haciendo un sticker, se lleva casi toda la CPU.
+    cpu_shares: 256
+    cpus: 4
+    logging:
+      options: { max-size: "5m", max-file: "2" }
+
+  # Notas de voz → texto (Whisper "small", en CPU).
+  whisper:
+    image: onerahmet/openai-whisper-asr-webservice:latest
+    restart: unless-stopped
+    environment:
+      ASR_ENGINE: faster_whisper
+      ASR_MODEL: small
+      ASR_MODEL_PATH: /data/whisper
+    volumes:
+      - ./whisper:/data/whisper
+    mem_limit: 3g
+    cpu_shares: 256
+    cpus: 4
+    logging:
+      options: { max-size: "5m", max-file: "2" }
