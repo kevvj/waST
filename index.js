@@ -19,6 +19,7 @@ import { transcribe } from './src/voice.js'
 import { summarize, sleepy, seenName, reflect, cleanAdvice, takeOwnSticker, keysForName, nameOf } from './src/chat.js'
 import { getGroup, setGroup, loadSettings, isSilent } from './src/settings.js'
 import { startAvisos } from './src/avisos.js'
+import { countReply } from './src/tumae.js'
 import { enqueue, busy, queueSize, drain, current, preempted, touch, pressing } from './src/queue.js'
 // Hacer stickers va primero; lo demás espera a que terminen.
 const enqueueSticker = (label, fn) => enqueue(label, fn, { priority: 'high' })
@@ -48,6 +49,39 @@ const remember = (id) => { if (!id) return; sentIds.add(id); if (sentIds.size > 
 // Avisos del tablero del equipo a su grupo (carpeta compartida AVISOS_DIR).
 startAvisos({ dir: process.env.AVISOS_DIR, getSock: () => sock, isOpen: () => connected, remember, expect: process.env.AVISOS_GRUPO })
 
+// Cuenta lo que manda el bot (textos y stickers, no reacciones) para el "tumae" de cada tanto.
+function countReplies(s) {
+  const { sendMessage, relayMessage } = s
+  const count = (chat) => maybeTumae(chat, (text) => sendMessage(chat, { text })).catch((err) => console.error('No pude decir tumae:', err.message))
+  s.sendMessage = async (chat, content, ...rest) => {
+    const sent = await sendMessage(chat, content, ...rest)
+    if (!content?.react) count(chat)
+    return sent
+  }
+  // Los stickers con sonido salen por aquí.
+  s.relayMessage = async (chat, ...rest) => {
+    const id = await relayMessage(chat, ...rest)
+    count(chat)
+    return id
+  }
+}
+
+async function maybeTumae(chat, send) {
+  const { tumae } = await getGroup(chat)
+  if (!tumae || isSilent(chat)) return
+  const { state, say } = countReply(tumae)
+  await setGroup(chat, { tumae: state })
+  if (!say) return
+  await wait(rand(4000, 15_000))
+  try {
+    remember((await send('tumae'))?.key?.id)
+    console.log(`tumae en ${chat} (respuesta ${state.count} de ${state.every})`)
+  } catch (err) {
+    await setGroup(chat, { tumae: { ...(await getGroup(chat)).tumae, said: false } }) // sale en la próxima
+    throw err
+  }
+}
+
 // ---------------------------------------------------------------- conexión
 
 async function start() {
@@ -63,6 +97,7 @@ async function start() {
     browser: Browsers.ubuntu('Chrome'),
     markOnlineOnConnect: false, syncFullHistory: false,
   })
+  countReplies(sock)
   sock.ev.on('creds.update', saveCreds)
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
