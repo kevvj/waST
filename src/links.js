@@ -15,7 +15,7 @@ const TIMEOUT = 90_000
 export class LinkError extends Error {}
 
 // Links escritos sin "https://" (solo de sitios conocidos, para no confundir texto normal con un link).
-const BARE = /(^|\s)((?:[\w-]+\.)*(?:tiktok\.com|x\.com|twitter\.com|instagram\.com|reddit\.com|redd\.it|pin\.it|pinterest\.com|youtube\.com|youtu\.be|facebook\.com|fb\.watch|tenor\.com|giphy\.com|klipy\.com)\/\S+)/gi
+const BARE = /(^|\s)((?:[\w-]+\.)*(?:tiktok\.com|x\.com|twitter\.com|instagram\.com|reddit\.com|redd\.it|pin\.it|pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?|youtube\.com|youtu\.be|facebook\.com|fb\.watch|tenor\.com|giphy\.com|klipy\.com)\/\S+)/gi
 export const withScheme = (text = '') => text.replace(BARE, '$1https://$2')
 
 /** El primer link del texto (con https:// aunque no lo traiga), o null. */
@@ -119,6 +119,37 @@ async function fetchTiktokPhoto(url) {
   return null
 }
 
+const PINTEREST = /^https?:\/\/(?:pin\.it|(?:[\w-]+\.)?pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?)\//i
+
+/** De la página de un pin: { gif, images } con la imagen principal (la de og:image), de mejor a peor calidad. */
+export function pinMedia(html) {
+  const tag = html.match(/<meta[^>]*property="og:image"[^>]*>/i)?.[0]
+  const image = tag?.match(/content="(https:\/\/i\.pinimg\.com\/[^"]+)"/i)?.[1]
+  const id = image?.match(/\/((?:[0-9a-f]{2}\/){3}[0-9a-f]{32})\./i)?.[1]
+  if (!id) return { gif: null, images: image ? [image] : [] }
+  const originals = [...new Set(html.match(new RegExp('https://i\\.pinimg\\.com/originals/' + id + '\\.[a-z]+', 'gi')) || [])]
+  return { gif: originals.find((u) => /\.gif$/i.test(u)) ?? null, images: [...originals, image] }
+}
+
+// Pinterest: yt-dlp solo baja los pines de video; los de GIF e imagen salen de la página.
+async function fetchPin(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(20_000), headers: BROWSER })
+  if (!res.ok) return null
+  const { gif, images } = pinMedia(await res.text())
+  if (gif) {
+    const buffer = await fetchDirect(gif).catch(() => null)
+    if (buffer) return buffer
+  }
+  const video = await ytdlp(url)
+  // Si era un video y falló por otra cosa, no se manda la portada quieta.
+  if (video || !/No video formats/i.test(lastYtdlpError)) return video
+  for (const link of images) {
+    const buffer = await fetchDirect(link).catch(() => null)
+    if (buffer) return buffer
+  }
+  return null
+}
+
 let lastYtdlpError = '' // para el registro de links que fallan
 
 async function ytdlp(url) {
@@ -163,6 +194,10 @@ async function downloadLinkInner(url) {
   if (tweet) return { buffer: tweet.buffer, kind: tweet.kind ?? await detectKind(tweet.buffer) }
   const photo = await fetchTiktokPhoto(url).catch((err) => { console.error('TikTok de fotos falló:', err.message); return null })
   if (photo) return photo
+  if (PINTEREST.test(url)) {
+    const pin = await fetchPin(url).catch((err) => { if (err instanceof LinkError) throw err; console.error('Pinterest falló:', err.message); return null })
+    if (pin) return { buffer: pin, kind: await detectKind(pin) }
+  }
   const buffer = (await fetchDirect(url).catch((err) => { if (err instanceof LinkError) throw err; return null })) ?? (await ytdlp(url))
   if (!buffer) throw new LinkError('No pude sacar nada de ese link. Revisa que sea público y que tenga imagen o video (Instagram a veces pide cuenta).')
   return { buffer, kind: await detectKind(buffer) }
