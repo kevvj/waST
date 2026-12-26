@@ -7,6 +7,7 @@ import path from 'path'
 import { favorites, randomSticker, confusedSticker, hasSticker, bannedStickers, stickersOnlyFor, descOf, stickerContexts, findSticker, matchScore } from './stickerbook.js'
 import { enqueue, busy, withJob, preempted } from './queue.js'
 import { getGroup, setGroup } from './settings.js'
+import { isCrude, scolding, repeats } from './modales.js'
 
 const OLLAMA_URL = process.env.OLLAMA_URL || 'http://localhost:11434'
 const MODEL = process.env.CHAT_MODEL || 'qwen2.5:7b-instruct-q4_0'
@@ -27,6 +28,9 @@ const MOODS = [
   'Ahora mismo te crees superior y contestas con aire de sabelotodo.',
   'Ahora mismo estás picado y contestas cortante.',
 ]
+
+// Chats donde lo regañaron por grosero (`polite` en grupos.json).
+const POLITE = 'En este chat te regañaron por grosero: aquí eres amable y respetuoso. Corto y natural, pero sin sarcasmo, burlas, insultos ni nada con doble sentido, aunque los demás hablen así.'
 
 const PERSONA = `Eres "el bot de kevin" en WhatsApp. Español informal y neutro, sin jerga de ningún país (nada de parce, chimba, etc.) salvo palabras que te enseñe el grupo.
 
@@ -221,7 +225,7 @@ export async function forgetWord(word) {
 /** ¿El mensaje le dice al bot cómo comportarse? ("no uses…", "solo responde…", "cuando… usa…", "deja de…") */
 export function isInstruction(text) {
   const t = String(text || '').toLowerCase()
-  if (t.length < 8 || /\?\s*$/.test(t)) return false
+  if (t.length < 8 || /\?\s*$/.test(t) || isCrude(t)) return false
   // Preguntas sin signo ("dime qué sticker no puedes usar", "ya sabes cuál…") no son sugerencias.
   if (/^\s*(dime|sabes|ya\s+sabes|qu[eé]|cu[aá]l|c[oó]mo|por\s*qu[eé]|recuerdas|te\s+acuerdas)\b/.test(t)) return false
   // Un pedido de ahora con condición ("mándame el que menos te guste pero no me digas cuál") no es una regla:
@@ -256,7 +260,7 @@ async function saveAdvice() {
 export async function addAdvice(text) {
   const a = await loadAdvice()
   const t = text.trim().slice(0, 150)
-  if (!t || a.some((x) => x.toLowerCase() === t.toLowerCase())) return false
+  if (!t || isCrude(t) || a.some((x) => x.toLowerCase() === t.toLowerCase())) return false
   a.push(t)
   while (a.length > MAX_ADVICE) a.shift()
   await saveAdvice()
@@ -313,7 +317,7 @@ export async function listWords() {
 async function sampleExamples() {
   let lines = []
   try {
-    lines = (await fs.readFile(EXAMPLES_FILE, 'utf8')).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+    lines = (await fs.readFile(EXAMPLES_FILE, 'utf8')).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !isCrude(l))
   } catch {}
   for (let i = lines.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -338,17 +342,18 @@ async function stableExamples(chat, group) {
 async function systemPrompt(ids, group, chat) {
   const words = Object.entries(await loadGlossary()).slice(-MAX_GLOSSARY_IN_PROMPT)
   const list = words.length ? words.map(([k, v]) => `- ${k}: ${v}`).join('\n') : '(todavía nada)'
-  const mood = sleepy()
+  const polite = chat && (await getGroup(chat).catch(() => ({}))).polite
+  const mood = polite ? POLITE : sleepy()
     ? 'Es de madrugada y te despertaron. Tienes sueño: contestas todavía más corto, medio dormido, y te quejas de la hora.'
     : MOODS[Math.floor(Math.random() * MOODS.length)]
-  const jokes = group && chat ? ((await loadJokes())[chat] || []) : []
+  const jokes = group && chat ? ((await loadJokes())[chat] || []).filter((j) => !isCrude(j)) : []
   const inside = jokes.length ? `\n\nChistes internos y apodos de este grupo (úsalos a veces, cuando encajen):\n${jokes.map((j) => `- ${j}`).join('\n')}` : ''
   // Ejemplos de estilo: se eligen cada 30 min por chat (no en cada mensaje) para que la IA no tenga que releerlos.
   const examples = await stableExamples(group && chat ? chat : 'privado', group)
   const style = examples.length
     ? `\n\nAsí escribe la gente con la que hablas (imita el estilo, no copies las frases):\n${examples.map((e) => `- ${e}`).join('\n')}`
     : ''
-  const favs = await favorites(12).catch(() => [])
+  const favs = (await favorites(12).catch(() => [])).filter((s) => !isCrude(s.desc)).map((s) => ({ ...s, contexts: s.contexts.filter((c) => !isCrude(c)) }))
   const stickers = favs.length
     ? `\n\nTus stickers favoritos:\n${favs.map((s) => `- ${s.id}: ${s.desc}${s.contexts.length ? ` (lo usan cuando: ${s.contexts.join(' / ')})` : ''}`).join('\n')}`
     : ''
@@ -553,6 +558,7 @@ REGLA: lo que vas a hacer desde ahora, en una frase corta en segunda persona y G
   )
   const error = out.match(/ERROR:\s*(.+)/i)?.[1]?.trim()
   const rule = out.match(/REGLA:\s*(.+)/i)?.[1]?.trim()
+  if (scolding(note)) await scolded(chat, note)
   if (rule) {
     await addAdvice(rule).catch(() => {})
     console.log(`Regaño: ${error || '?'} → regla: ${rule}`)
@@ -563,7 +569,7 @@ REGLA: lo que vas a hacer desde ahora, en una frase corta en segunda persona y G
 
 /** Frases reales del grupo (cortas, sin stickers) para imitar cómo hablan. */
 async function groupPhrases(chat, n) {
-  const list = ((await loadLogs())[chat] || []).filter((e) => e.r === 'u' && e.t.length >= 3 && e.t.length <= 80 && !e.t.startsWith('['))
+  const list = ((await loadLogs())[chat] || []).filter((e) => e.r === 'u' && e.t.length >= 3 && e.t.length <= 80 && !e.t.startsWith('[') && !isCrude(e.t))
   const picked = []
   for (let i = 0; i < n * 3 && list.length && picked.length < n; i++) {
     const t = list[Math.floor(Math.random() * list.length)].t
@@ -573,7 +579,8 @@ async function groupPhrases(chat, n) {
 }
 
 // Las etiquetas se arman al momento: si el bot aprende un nombre, el historial lo usa enseguida.
-const render = (list) => list.map((e) => (e.role === 'assistant' ? { role: 'assistant', content: e.text } : { role: 'user', content: `${label(e.who)} ${e.text}` }))
+// Lo grosero que dijo él mismo no se le vuelve a mostrar: lo copiaba.
+const render = (list, notSay = []) => list.filter((e) => e.role !== 'assistant' || !(isCrude(e.text) || repeats(e.text, notSay))).map((e) => (e.role === 'assistant' ? { role: 'assistant', content: e.text } : { role: 'user', content: `${label(e.who)} ${e.text}` }))
 
 /**
  * Genera la respuesta. `messages`: [{ who, text }] (who = id de WhatsApp de quien escribe).
@@ -658,6 +665,24 @@ Formato: dato principal || detalle || opinión (solo si la piden)`,
   return parts.some((p) => p.length > 8) ? parts : ['busqué pero no encontré bien eso']
 }
 
+const SORRY = ['perdón, tienes razón, no lo vuelvo a decir', 'tienes razón, me pasé. perdón', 'perdón, eso estuvo mal. no se repite']
+/**
+ * Lo regañan por lo que dijo: guarda qué frase fue (para no repetirla en este chat) y, si fue por
+ * grosero, deja el chat en modo amable. Devuelve la disculpa, o null si no era un regaño.
+ */
+async function scolded(chat, text) {
+  const kind = scolding(text)
+  if (!kind) return null
+  const mine = (histories.get(chat) || []).filter((e) => e.role === 'assistant' && !/^\[(mandó|reaccionó)/.test(e.text)).slice(-4).map((e) => e.text)
+  const bad = mine.filter(isCrude)
+  const phrases = (bad.length ? bad : mine.slice(-1)).filter((t) => !SORRY.includes(t))
+  const now = await getGroup(chat).catch(() => ({}))
+  const notSay = [...new Set([...(now.notSay || []), ...phrases])].slice(-20)
+  await setGroup(chat, { notSay, polite: Boolean(now.polite || kind === 'grosero' || bad.length) }).catch(() => {})
+  console.log(`Regaño (${kind}): no repetir ${JSON.stringify(phrases)}`)
+  return SORRY[Math.floor(Math.random() * SORRY.length)]
+}
+
 export async function chatReply(chat, messages, group = false, { onSearch } = {}) {
   await loadPeople()
   for (const m of messages) {
@@ -666,6 +691,12 @@ export async function chatReply(chat, messages, group = false, { onSearch } = {}
   }
   const current = messages.at(-1).who
   const history = histories.get(chat)
+  const manners = await scolded(chat, unSlang(messages.at(-1).text))
+  if (manners) {
+    remember(chat, { role: 'assistant', text: manners })
+    return { parts: [manners], sticker: null, reaction: null }
+  }
+  const { polite = false, notSay = [] } = await getGroup(chat).catch(() => ({}))
   // También las personas que nombran en el mensaje ("¿cuál es el número de Anuar?"), aunque no estén hablando.
   const said0 = messages.map((m) => m.text).join(' ').toLowerCase()
   // …y por número: "¿de quién es el 3001234567?" busca ese número en los datos guardados.
@@ -843,7 +874,7 @@ export async function chatReply(chat, messages, group = false, { onSearch } = {}
     body: JSON.stringify({
       model: MODEL,
       stream: false,
-      messages: [{ role: 'system', content: prompt.fixed }, ...render(history), { role: 'system', content: prompt.live + extra }],
+      messages: [{ role: 'system', content: prompt.fixed }, ...render(history, notSay), { role: 'system', content: prompt.live + extra }],
       options: { temperature: 0.95, top_p: 0.95, num_predict: 160, repeat_penalty: 1.15 },
     }),
   }).catch((err) => {
@@ -983,6 +1014,8 @@ export async function chatReply(chat, messages, group = false, { onSearch } = {}
     .replace(/\s*:\s*(?=[.,;!?)]|$)/gm, '').replace(/\(\s*\)/g, '')
     // y la puntuación que queda suelta (". ," / " ,")
     .replace(/([.,;!?])(\s*[,;])+/g, '$1').replace(/[ \t]+([,.;!?])/g, '$1')
+  // Acciones entre corchetes ("[ladea la cara…]") y la etiqueta de consejo sin corchetes no son texto.
+  reply = reply.replace(/\[[^\]]*\]?/g, '').replace(/^\s*consejo\s*:.*$/gim, '')
   reply = reply.replace(/[ \t]{2,}/g, ' ').trim()
 
   // Sticker favorito elegido por el modelo: [[sticker: id]] (solo si de verdad es uno de sus favoritos).
@@ -1042,6 +1075,7 @@ export async function chatReply(chat, messages, group = false, { onSearch } = {}
     parts = parts.map((p) => p.split('\n').filter((l) => !saidBefore.has(norm(l))).join('\n').trim()).filter(Boolean)
     if (parts.join('\n') !== before) console.log('Quité una frase repetida.')
   }
+  parts = await decent(parts, polite, notSay).catch((err) => { undo(); throw err })
   // Si no entendió, nada de texto inventado: solo el sticker (o un "¿qué?" si no tiene stickers).
   if (lost) parts = sticker ? [] : ["¿qué?"]
   // Le preguntaron o pidieron algo de verdad y no hay texto (no entendió, solo sticker o reacción):
@@ -1144,16 +1178,34 @@ export async function chatReply(chat, messages, group = false, { onSearch } = {}
   // Si eligió reaccionar, no manda texto de relleno.
   if (reaction && parts.join(' ').length <= 12) parts = []
   // Lo insultaron y solo iba a reaccionar: que la devuelva con una frase (es parte del personaje).
-  if (!parts.length && /\b(in[uú]til|tont[oa]|est[uú]pid[oa]|idiota|brut[oa]|basura|no\s+sirves|pendej[oa]|imb[eé]cil|lent[oa]|malo|feo|aburrido)\b/i.test(lastMsg)) {
+  if (!polite && !parts.length && /\b(in[uú]til|tont[oa]|est[uú]pid[oa]|idiota|brut[oa]|basura|no\s+sirves|pendej[oa]|imb[eé]cil|lent[oa]|malo|feo|aburrido)\b/i.test(lastMsg)) {
     // (instrucción corta a propósito: con todo el PERSONA tardaba ~35 s más en leerla)
     const back = await ask('Eres un bot de WhatsApp sarcástico y cortante, en minúsculas. Te acaban de insultar o burlar: devuélvela con UNA frase sarcástica corta en español neutro, con gracia, sin groserías fuertes ni emojis.', lastMsg, 40).catch(() => '')
     const t = cleanReply(back.replace(/\[\[[^\]]*\]\]/g, '')).trim()
     if (t) { parts = splitMessages(t); reaction = null }
   }
+  // Última revisión: aquí ya están también las respuestas forzadas.
+  parts = parts.filter((p) => !isCrude(p) && !repeats(p, notSay))
+  if (sticker && !asked && isCrude(await descOf(sticker).catch(() => ''))) sticker = null
+  if (request && !parts.length && !sticker) parts = ['mejor no digo nada de eso']
   // Si no supo qué decir, reacciona en vez de quedarse callado.
-  if (!parts.length && !sticker && !reaction) reaction = '🙄'
+  if (!parts.length && !sticker && !reaction) reaction = polite ? '👍' : '🙄'
   remember(chat, { role: 'assistant', text: parts.join(' || ') || (sticker ? '[mandó un sticker]' : `[reaccionó ${reaction}]`) })
   return { parts, sticker, reaction: parts.length || sticker ? null : reaction }
+}
+
+/** Quita lo vulgar y lo que le pidieron no repetir. En chats en modo amable, además lo revisa la IA. */
+async function decent(parts, polite, notSay) {
+  let ok = parts.filter((p) => !isCrude(p) && !repeats(p, notSay))
+  if (polite && ok.length) {
+    const out = await ask('Revisas lo que un bot va a decirle a una persona en WhatsApp. ¿El texto es grosero, ofensivo, sexual o con doble sentido? Responde solo SI o NO.', ok.join(' / '), 3).catch((err) => {
+      if (preempted()) throw err
+      return ''
+    })
+    if (/^\s*s[ií]\b/i.test(out)) ok = []
+  }
+  if (ok.length < parts.length) console.log(`Respuesta grosera descartada: ${JSON.stringify(parts).slice(0, 160)}`)
+  return ok
 }
 
 // Varios mensajes: el modelo los separa con "||"; además, lo muy largo se parte por frases.
@@ -1179,7 +1231,7 @@ export function splitMessages(text) {
  * Devuelve el id del sticker o null.
  */
 export async function pickSticker(chat) {
-  const favs = await favorites(15).catch(() => [])
+  const favs = (await favorites(15).catch(() => [])).filter((s) => !isCrude(s.desc))
   const history = (histories.get(chat) || []).slice(-10)
   if (!favs.length || history.length < 4) return null
   await loadPeople()
