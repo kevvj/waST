@@ -225,18 +225,21 @@ const wholeFilter = (fps) => `fps=${fps},scale=${SIZE}:${SIZE}:force_original_as
  * seconds: duración exacta (se repite el video si es más corto, para cuadrar con un audio).
  */
 /**
- * WebP animado (ej. un .webp mandado como archivo, que ya es un sticker) → sticker de 512x512 sin pasar por GIF
- * ni ffmpeg: con todos sus cuadros, tiempos y colores. Recorte cuadrado, o entero con whole (!full).
- * Devuelve null si no es WebP animado o si es más largo que MAX_SECONDS (lo hace videoToSticker).
+ * WebP o GIF animado → sticker de 512x512 con sharp, sin pasar por ffmpeg: conserva todos sus cuadros, tiempos y
+ * colores. Recorte cuadrado, o entero con whole (!full). Se hace con sharp a propósito: el ffmpeg 5.1 del servidor,
+ * al recodificar un GIF, repetía el movimiento (el sticker salía "duplicado"); sharp da lo mismo en cualquier entorno.
+ * Devuelve null si no es WebP/GIF animado o si es más largo que MAX_SECONDS (lo hace videoToSticker).
  */
-export async function animatedWebpToSticker(input, { whole = false, enlarge = false } = {}) {
-  if (input.toString('ascii', 0, 4) !== 'RIFF' || input.toString('ascii', 8, 12) !== 'WEBP') return null
+export async function animatedToSticker(input, { whole = false, enlarge = false } = {}) {
+  const isWebp = input.toString('ascii', 0, 4) === 'RIFF' && input.toString('ascii', 8, 12) === 'WEBP'
+  const isGif = input.toString('ascii', 0, 3) === 'GIF'
+  if (!isWebp && !isGif) return null
   const meta = await sharp(input, { animated: true }).metadata()
   const total = (meta.delay || []).reduce((a, b) => a + b, 0)
   if (!(meta.pages > 1) || total > MAX_SECONDS * 1000) return null
-  // Ya listo (512x512 y cabe): se reusa tal cual, sin perder nada.
+  // Un WebP ya listo (512x512 y que cabe) se reusa tal cual; un GIF siempre se recodifica a WebP.
   const box = enlarge || whole ? await smallContent(input) : null
-  const ready = whole ? Math.max(meta.width, meta.pageHeight) === SIZE : meta.width === SIZE && meta.pageHeight === SIZE
+  const ready = isWebp && (whole ? Math.max(meta.width, meta.pageHeight) === SIZE : meta.width === SIZE && meta.pageHeight === SIZE)
   if (!box && ready && input.length <= MAX_ANIMATED) return input
   const fit = whole || enlarge ? { fit: 'inside' } : { fit: 'cover', position: 'centre' }
   const source = sharp(input, { animated: true, pages: -1 })
@@ -250,9 +253,9 @@ export async function animatedWebpToSticker(input, { whole = false, enlarge = fa
 }
 
 export async function videoToSticker(input, { text = '', seconds, whole = false, enlarge = false, long = false } = {}) {
-  // WebP animado sin texto ni sonido: se pasa directo con sharp (por ffmpeg pasa por GIF y se corta a 6 s).
+  // WebP o GIF animado sin texto ni sonido: se arma con sharp (por ffmpeg el GIF salía con el movimiento duplicado).
   if (!text && !seconds) {
-    const direct = await animatedWebpToSticker(input, { whole, enlarge })
+    const direct = await animatedToSticker(input, { whole, enlarge })
     if (direct) return direct
   }
   // WebP animado (ej. stickers de TikTok): el ffmpeg 5.1 del servidor no lo sabe leer; sharp lo pasa a GIF primero.

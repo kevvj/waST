@@ -40,3 +40,7 @@ graphify-out/
 CLAUDE.md
 ollama/
 datos/
+
+# Pruebas locales (datos de personas, repo público)
+prueba.mjs
+pruebas.json
