@@ -289,7 +289,8 @@ export async function videoToSticker(input, { text = '', seconds, whole = false,
       // !full sin texto: con la forma del video (sin relleno); con texto, cuadrado para que el texto cuadre.
       let filter = whole ? (caption ? wholeFilter(fps) : insideFilter(fps)) : scaleFilter(fps)
       // Menos detalle (pesa menos) pero el sticker sigue siendo de 512x512.
-      if (size < SIZE) filter += `,scale=${size}:${size},scale=${SIZE}:${SIZE}:flags=bicubic`
+      // Proporcional: con !full el video no es cuadrado y así no se deforma.
+      if (size < SIZE) filter += `,scale=iw*${size}/${SIZE}:ih*${size}/${SIZE},scale=iw*${SIZE}/${size}:ih*${SIZE}/${size}:flags=bicubic`
       if (caption) args.push('-i', caption, '-filter_complex', `[0:v]${filter}[v];[v][1:v]overlay=0:0`)
       else args.push('-vf', filter)
       args.push('-t', d)

@@ -16,6 +16,7 @@ export const HELP = [
   '*!sinfondo* – quita el fondo',
   '*!texto Hola* – con texto abajo (*!sinfondo Hola* también)',
   '*!audio* – sticker con el audio que quieras (respondiendo a un sticker, le cambia el sonido; también puedes usar el de otro sticker)',
+  '➕ Se pueden combinar: *!largo !mudo !full* (DEMO)',
   '*!cancelar* – cancela',
   '',
   '🧠 *!palabras* · *!olvida palabra* · *!consejos* · *!borrarconsejo 2*',
@@ -60,32 +61,56 @@ export function parseCommand(body = '') {
   if (forget) return { action: 'forget', word: forget[1], explicit: true }
 
   // "link !s": el link antes del comando vale igual que después.
-  const after = raw.match(/^([^!].*?)\s+!(s|sticker|sinfondo|texto|mudo|audio|full|zoom|largo)(?=\s|$)(.*)$/is)
+  const after = raw.match(AFTER)
   const before = after && findUrl(after[1])
   if (before) return parseCommand(`!${after[2]} ${before} ${after[3]}`)
 
-  const match = raw.match(/^!(s|sticker|sinfondo|texto|mudo|audio|full|zoom|largo)(?:\s+(.*))?$/is)
-  if (match) {
-    const cmd = match[1].toLowerCase() === 'sticker' ? 's' : match[1].toLowerCase()
-    let rest = withScheme(match[2] || '')
-    const url = findUrl(rest)
-    if (url) rest = rest.replace(url, ' ')
-    const text = ['texto', 'sinfondo', 'audio'].includes(cmd) ? cleanText(rest) : ''
-    return {
-      action: 'sticker',
-      removeBg: cmd === 'sinfondo',
-      text,
-      mute: cmd === 'mudo',
-      withAudio: cmd === 'audio',
-      whole: cmd === 'full',
-      enlarge: cmd === 'zoom',
-      long: cmd === 'largo',
-      url,
-      explicit: true,
-    }
-  }
+  return START.test(raw) ? parseSticker(raw) : null
+}
 
-  return null
+const NAMES = 'sticker|s|sinfondo|texto|mudo|audio|full|zoom|largo'
+const START = new RegExp(`^!(?:${NAMES})(?=[\\s,!]|$)`, 'i')
+const AFTER = new RegExp(`^([^!].*?)\\s+!(${NAMES})(?=[\\s,!]|$)(.*)$`, 'is')
+const EACH = new RegExp(`(?:^|\\s)!(${NAMES})(?=[\\s,]|$)`, 'gi')
+const GLUED = new RegExp(`((?:^|\\s|!)!?(?:${NAMES}))(?=!(?:${NAMES})(?:[\\s,!]|$))`, 'gi')
+const BARE = new RegExp(`^[\\s,]*(?:y\\s+)?(${NAMES})(?=[\\s,]|$)`, 'i')
+const WITH_TEXT = ['texto', 'sinfondo', 'audio']
+
+/**
+ * Comandos de sticker, solos o combinados en cualquier orden: "!largo !mudo !full", "!largo mudo full", "!mudo !texto Hola".
+ * Sin "!" solo valen pegados detrás de un comando que no lleva texto ("!texto mudo" escribe "mudo").
+ */
+function parseSticker(raw) {
+  let body = withScheme(raw)
+  const url = findUrl(body)
+  if (url) body = body.replace(url, ' ')
+  body = body.replace(GLUED, '$1 ')
+  const found = [...body.matchAll(EACH)]
+  const cmds = new Set()
+  const texts = []
+  found.forEach((m, i) => {
+    let cmd = m[1].toLowerCase()
+    let rest = body.slice(m.index + m[0].length, found[i + 1]?.index)
+    cmds.add(cmd)
+    for (let next; !WITH_TEXT.includes(cmd) && (next = rest.match(BARE));) {
+      cmd = next[1].toLowerCase()
+      cmds.add(cmd)
+      rest = rest.slice(next[0].length)
+    }
+    texts.push(rest.replace(/^[\s,]+/, ''))
+  })
+  return {
+    action: 'sticker',
+    removeBg: cmds.has('sinfondo'),
+    text: WITH_TEXT.some((c) => cmds.has(c)) ? cleanText(texts.join(' ')) : '',
+    mute: cmds.has('mudo'),
+    withAudio: cmds.has('audio'),
+    whole: cmds.has('full'),
+    enlarge: cmds.has('zoom'),
+    long: cmds.has('largo'),
+    url,
+    explicit: true,
+  }
 }
 
 function cleanText(text) {

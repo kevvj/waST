@@ -15,6 +15,7 @@ Envía una imagen, GIF o video con uno de estos textos, o responde a uno que ya 
 | `!texto Hola` | Sticker con un texto abajo (máx. 40 caracteres) |
 | `!sinfondo Hola` | Sin fondo y con texto |
 | `!audio` | Sticker con sonido paso a paso: pide la imagen/GIF/video y luego el audio, nota de voz o un sticker con sonido (usa el suyo) |
+| `!largo !mudo !full` | Los comandos se pueden combinar, en cualquier orden |
 | `!cancelar` | Cancela el paso pendiente |
 | `!ayuda` | Lista los comandos |
 

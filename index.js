@@ -6,7 +6,7 @@ import makeWASocket, {
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
 import { parseCommand, HELP } from './src/commands.js'
-import { imageToSticker, videoToSticker, imageToAnimatedSticker, extractAudio, MAX_SECONDS, MAX_ANIMATED } from './src/stickers.js'
+import { imageToSticker, videoToSticker, animatedToSticker, imageToAnimatedSticker, extractAudio, MAX_SECONDS, MAX_ANIMATED } from './src/stickers.js'
 import { addStickerMetadata, stickerSize } from './src/webp.js'
 import { sendSoundSticker, installSoundDecoder, soundOf } from './src/sound-sticker.js'
 
@@ -304,12 +304,15 @@ async function makeAudioSticker(msg, options, getImage, soundMedia) {
     const sound = from.kind === 'image' && !from.audio ? null : await extractAudio(from.audio ?? from.buffer)
     if (!sound) { await react(msg, ''); return reply(msg, 'Ese archivo no tiene sonido. Prueba con otro audio.') }
     const seconds = sound.durationMs / 1000
+    if (options.removeBg && kind !== 'image') await reply(msg, 'Quitar el fondo solo funciona con imágenes; hago el sticker normal.')
     // Sticker animado sin texto: se reusa tal cual (solo cambia el sonido), sin perder calidad ni fps.
-    const reuse = kind !== 'image' && !options.text && buf.toString('ascii', 8, 12) === 'WEBP' && buf.length <= MAX_ANIMATED
-    const webp = reuse ? buf
+    // Con !full o !zoom se ajusta con sharp (si no hay nada que ajustar, también queda tal cual).
+    let reuse = kind !== 'image' && !options.text && buf.toString('ascii', 8, 12) === 'WEBP' && buf.length <= MAX_ANIMATED ? buf : null
+    if (reuse && (options.whole || options.enlarge)) reuse = await animatedToSticker(buf, options)
+    const webp = reuse ? reuse
       : kind === 'image'
         ? await imageToAnimatedSticker(buf, { ...options, seconds })
-        : await videoToSticker(buf, { text: options.text, whole: options.whole, seconds })
+        : await videoToSticker(buf, { ...options, seconds })
     await sendWithSound(msg, webp, sound)
     await warnShortened(msg, webp)
     return react(msg, '')
