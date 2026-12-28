@@ -150,6 +150,9 @@ async function fetchPin(url) {
   return null
 }
 
+// Klipy bloquea bots (Cloudflare) y su API prohíbe usarla desde un servidor sin permiso: no se esquiva, se explica.
+const KLIPY = /^https?:\/\/(?:[\w-]+\.)?klipy\.com\//i
+
 let lastYtdlpError = '' // para el registro de links que fallan
 
 async function ytdlp(url) {
@@ -198,7 +201,9 @@ async function downloadLinkInner(url) {
     const pin = await fetchPin(url).catch((err) => { if (err instanceof LinkError) throw err; console.error('Pinterest falló:', err.message); return null })
     if (pin) return { buffer: pin, kind: await detectKind(pin) }
   }
-  const buffer = (await fetchDirect(url).catch((err) => { if (err instanceof LinkError) throw err; return null })) ?? (await ytdlp(url))
+  const direct = await fetchDirect(url).catch((err) => { if (err instanceof LinkError) throw err; return null })
+  if (!direct && KLIPY.test(url)) throw new LinkError('Klipy no deja que los bots abran sus links. Descarga el GIF y mándamelo con el comando.')
+  const buffer = direct ?? (await ytdlp(url))
   if (!buffer) throw new LinkError('No pude sacar nada de ese link. Revisa que sea público y que tenga imagen o video (Instagram a veces pide cuenta).')
   return { buffer, kind: await detectKind(buffer) }
 }
