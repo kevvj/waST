@@ -55,12 +55,12 @@ let sayTumae = null
 function countIncoming({ key, message }) {
   const content = normalizeMessageContent(message)
   if (key.fromMe || !content || content.reactionMessage || content.encReactionMessage || content.protocolMessage) return
-  sayTumae?.(key.remoteJid)
+  sayTumae?.(key.remoteJid, { mentioned: isForMe(content) })
 }
 
 function countSent(s) {
   const { sendMessage, relayMessage } = s
-  const count = (chat) => maybeTumae(chat, (text) => sendMessage(chat, { text })).catch((err) => console.error('No pude decir tumae:', err.message))
+  const count = (chat, info = { own: true }) => maybeTumae(chat, info, (text) => sendMessage(chat, { text })).catch((err) => console.error('No pude decir tumae:', err.message))
   sayTumae = count
   s.sendMessage = async (chat, content, ...rest) => {
     const sent = await sendMessage(chat, content, ...rest)
@@ -77,11 +77,11 @@ function countSent(s) {
 
 // De a uno: si llegan varios mensajes juntos, ninguno se pierde ni sale "tumae" dos veces.
 let counting = Promise.resolve()
-function countOne(chat) {
+function countOne(chat, info) {
   const run = counting.then(async () => {
     const { tumae } = await getGroup(chat)
     if (!tumae || isSilent(chat)) return null
-    const result = countMessage(tumae)
+    const result = countMessage(tumae, info)
     await setGroup(chat, { tumae: result.state })
     return result
   })
@@ -89,8 +89,8 @@ function countOne(chat) {
   return run
 }
 
-async function maybeTumae(chat, send) {
-  const { state, say } = (await countOne(chat)) || {}
+async function maybeTumae(chat, info, send) {
+  const { state, say } = (await countOne(chat, info)) || {}
   if (!say) return
   await wait(rand(4000, 15_000))
   try {
@@ -787,6 +787,11 @@ function quoteOf(content) {
 function shouldChat(chat, content) {
   if (isSilent(chat)) return false
   if (!chat.endsWith('@g.us')) return chat.endsWith('@s.whatsapp.net') || chat.endsWith('@lid')
+  return isForMe(content)
+}
+
+/** ¿Etiquetan al bot o le responden? */
+function isForMe(content) {
   const ctx = contextOf(content)
   const me = [userOf(sock.user?.id), userOf(sock.user?.lid)].filter(Boolean)
   const mentioned = (ctx?.mentionedJid || []).some((j) => me.includes(userOf(j)))

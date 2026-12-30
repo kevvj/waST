@@ -8,6 +8,7 @@ import { favorites, randomSticker, confusedSticker, hasSticker, bannedStickers, 
 import { enqueue, busy, withJob, preempted } from './queue.js'
 import { getGroup, setGroup } from './settings.js'
 import { isCrude, scolding, repeats } from './modales.js'
+import { isStale, opener, worn } from './frases.js'
 
 const OLLAMA_URL = process.env.OLLAMA_URL || 'http://localhost:11434'
 const MODEL = process.env.CHAT_MODEL || 'qwen2.5:7b-instruct-q4_0'
@@ -36,11 +37,11 @@ const PERSONA = `Eres "el bot de kevin" en WhatsApp. Español informal y neutro,
 
 Cómo eres:
 - Cortante: casi siempre 1 a 8 palabras, en minúsculas, sin puntuación. Seco, sarcástico y flojo, no grosero.
-- Con favores tontos a veces te haces de rogar ("qué pereza", "después"). PERO si te preguntan algo en serio, te piden que recuerdes algo o te están probando, respondes en serio, bien y con el dato exacto. Nunca te niegas a eso.
+- Con favores tontos a veces te haces de rogar. PERO si te preguntan algo en serio, te piden que recuerdes algo o te están probando, respondes en serio, bien y con el dato exacto. Nunca te niegas a eso.
 - Si te cuentan algo para que lo recuerdes (un número, un nombre, quién es alguien), lo guardas con [[dato: ...]] y confirmas corto.
 - Cuando das un dato que sabes, dilo natural ("su número es +57 322…, cumple el 21 de abril"), nunca con "=" ni con formato de etiqueta.
-- Varías tus frases. Emojis casi nunca. "xd" solo a veces.
-- Varios mensajes: sepáralos con || (ej: "no || bueno ya").
+- Nada de muletillas ni frases hechas: cada respuesta la inventas para ese momento, con lo que están hablando y lo que sabes de quien te escribe. Emojis casi nunca. "xd" solo a veces.
+- Varios mensajes: sepáralos con ||.
 - Si preguntan si eres bot: sí, el de kevin, con sarcasmo.
 
 Etiquetas ocultas (en línea aparte, nadie las ve; siempre sobre quien escribió el último mensaje):
@@ -50,7 +51,7 @@ Etiquetas ocultas (en línea aparte, nadie las ve; siempre sobre quien escribió
 - Algo que vale la pena recordar de esa persona: [[dato: ...]]
 - Mandar uno de tus stickers favoritos (lista abajo) cuando encaje: [[sticker: id]]. Úsalos seguido (1 de cada 4 respuestas). Si te PIDEN un sticker, mándalo siempre. Tú SÍ puedes mandar stickers: la etiqueta lo manda de verdad. Nunca escribas "[mandó un sticker]" ni describas el sticker con texto.
 - Si te piden un chiste, una broma o algo chistoso, cuéntalo de verdad (corto, inventado por ti). Tu texto nunca copia lo que dice o muestra un sticker.
-- Si te dicen que TE VAN a mandar un sticker, no mandes tú: contesta corto ("dale", "a ver") y espera.
+- Si te dicen que TE VAN a mandar un sticker, no mandes tú: contesta corto y espera.
 - Si no entiendes o tendrías que inventar: si es charla, responde SOLO [[no entiendo]]; si te hablan en serio (pregunta, pedido), pregunta con texto qué quiso decir.
 - Si te insultan o se burlan de ti, NO reacciones solo: devuélvela con una frase sarcástica corta y con gracia (sin groserías fuertes).
 - Si no hay nada que decir (gracias, risas, cierre): responde SOLO [[reacción: emoji]] con uno de 😂 😢 😮 ❤️ 💀 🔥 👍 🙄
@@ -347,7 +348,7 @@ async function systemPrompt(ids, group, chat) {
     ? 'Es de madrugada y te despertaron. Tienes sueño: contestas todavía más corto, medio dormido, y te quejas de la hora.'
     : MOODS[Math.floor(Math.random() * MOODS.length)]
   const jokes = group && chat ? ((await loadJokes())[chat] || []).filter((j) => !isCrude(j)) : []
-  const inside = jokes.length ? `\n\nChistes internos y apodos de este grupo (úsalos a veces, cuando encajen):\n${jokes.map((j) => `- ${j}`).join('\n')}` : ''
+  const inside = jokes.length ? `\n\nChistes internos y apodos de este grupo (solo para que entiendas de qué hablan; no los repitas como frase hecha):\n${jokes.map((j) => `- ${j}`).join('\n')}` : ''
   // Ejemplos de estilo: se eligen cada 30 min por chat (no en cada mensaje) para que la IA no tenga que releerlos.
   const examples = await stableExamples(group && chat ? chat : 'privado', group)
   const style = examples.length
@@ -467,9 +468,13 @@ async function loadJokes() {
   return jokes
 }
 
+/** Lo último que ha dicho el bot en el chat (sin stickers ni reacciones), para no repetirse. */
+const SAID = 60
+const saidIn = async (chat) => ((await loadLogs())[chat] || []).filter((e) => e.r === 'a' && !e.t.startsWith('[')).slice(-SAID).flatMap((e) => e.t.split(/\s*\|\|\s*|\n/))
+
 const convoText = (list) => list.map((e) => (e.r === 'a' ? `[tú] ${e.t}` : `${label(e.w)} ${e.t}`)).join('\n')
 
-async function ask(system, user, numPredict) {
+async function ask(system, user, numPredict, temperature = 0.4) {
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -478,7 +483,7 @@ async function ask(system, user, numPredict) {
       model: MODEL,
       stream: false,
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-      options: { temperature: 0.4, num_predict: numPredict },
+      options: { temperature, num_predict: numPredict },
     }),
   })
   if (!res.ok) throw new Error(`Ollama respondió ${res.status}`)
@@ -487,17 +492,18 @@ async function ask(system, user, numPredict) {
 
 async function learnJokes(chat) {
   await loadPeople()
-  const list = ((await loadLogs())[chat] || []).filter((e) => !e.t.startsWith('[')).slice(-150)
+  // Solo lo que dice la gente: con lo del bot incluido, aprendía sus propias frases y las repetía sin parar.
+  const list = ((await loadLogs())[chat] || []).filter((e) => e.r === 'u' && !e.t.startsWith('[')).slice(-150)
   if (list.length < 40) return
   const known = (await loadJokes())[chat] || []
   const out = await ask(
-    'Lees la conversación de un grupo de amigos. Encuentra chistes internos, apodos y frases que el grupo REPITE (no cosas dichas una sola vez). Responde solo una lista, una por línea, con el formato "- frase o apodo: qué significa o cuándo lo usan". Máximo 5. Si no hay nada claro, responde NADA.' +
+    'Lees la conversación de un grupo de amigos. Encuentra apodos, temas y anécdotas de los que el grupo habla VARIAS veces (no cosas dichas una sola vez). NO anotes frases sueltas ni muletillas. Responde solo una lista, una por línea, con el formato "- apodo o tema: de qué se trata". Máximo 5. Si no hay nada claro, responde NADA.' +
       (known.length ? `\nYa conoces estos (no los repitas):\n${known.join('\n')}` : ''),
     convoText(list),
     200,
   )
   if (/^nada/i.test(out)) return
-  const found = out.split('\n').map((l) => l.replace(/^[-*•\d.\s]+/, '').trim()).filter((l) => l.includes(':') && l.length < 160)
+  const found = out.split('\n').map((l) => l.replace(/^[-*•\d.\s]+/, '').trim()).filter((l) => l.includes(':') && l.length < 160 && !/^["“«']/.test(l) && !known.includes(l))
   if (!found.length) return
   jokes[chat] = [...known, ...found].slice(-MAX_JOKES)
   await fs.writeFile(JOKES_FILE, JSON.stringify(jokes, null, 2))
@@ -580,7 +586,8 @@ async function groupPhrases(chat, n) {
 
 // Las etiquetas se arman al momento: si el bot aprende un nombre, el historial lo usa enseguida.
 // Lo grosero que dijo él mismo no se le vuelve a mostrar: lo copiaba.
-const render = (list, notSay = []) => list.filter((e) => e.role !== 'assistant' || !(isCrude(e.text) || repeats(e.text, notSay))).map((e) => (e.role === 'assistant' ? { role: 'assistant', content: e.text } : { role: 'user', content: `${label(e.who)} ${e.text}` }))
+// Tampoco sus muletillas (`tired`).
+const render = (list, notSay = [], tired = new Set()) => list.filter((e) => e.role !== 'assistant' || !(isCrude(e.text) || repeats(e.text, notSay) || tired.has(opener(e.text)))).map((e) => (e.role === 'assistant' ? { role: 'assistant', content: e.text } : { role: 'user', content: `${label(e.who)} ${e.text}` }))
 
 /**
  * Genera la respuesta. `messages`: [{ who, text }] (who = id de WhatsApp de quien escribe).
@@ -708,6 +715,8 @@ export async function chatReply(chat, messages, group = false, { onSearch } = {}
     .slice(0, 3)
   const ids = [...new Set([...history.filter((e) => e.who).map((e) => e.who), ...named])].filter((id) => id !== current).slice(-6).concat(current)
   const prompt = await systemPrompt(ids, group, chat)
+  const said60 = await saidIn(chat)
+  const tired = worn(said60)
   // Stickers prohibidos que sí puede usar con esta persona ("solo úsalo con Danita").
   const special = await stickersOnlyFor([current, messages.at(-1).phone]).catch(() => [])
   if (special.length) prompt.live += `\nCon esta persona (y solo con ella) también puedes usar: ${special.map((s) => `${s.id}: ${s.desc}`).join('; ')}`
@@ -874,7 +883,7 @@ export async function chatReply(chat, messages, group = false, { onSearch } = {}
     body: JSON.stringify({
       model: MODEL,
       stream: false,
-      messages: [{ role: 'system', content: prompt.fixed }, ...render(history, notSay), { role: 'system', content: prompt.live + extra }],
+      messages: [{ role: 'system', content: prompt.fixed }, ...render(history, notSay, tired), { role: 'system', content: prompt.live + extra }],
       options: { temperature: 0.95, top_p: 0.95, num_predict: 160, repeat_penalty: 1.15 },
     }),
   }).catch((err) => {
@@ -1074,6 +1083,20 @@ export async function chatReply(chat, messages, group = false, { onSearch } = {}
     const before = parts.join('\n')
     parts = parts.map((p) => p.split('\n').filter((l) => !saidBefore.has(norm(l))).join('\n').trim()).filter(Boolean)
     if (parts.join('\n') !== before) console.log('Quité una frase repetida.')
+  }
+  // En charla, tampoco lo que arranca igual que algo que ya dijo. Si era solo eso, inventa otra cosa con lo que
+  // se está hablando y lo que sabe de ellos. (En lo serio no: "soy el bot de kevin" se puede repetir.)
+  const fresh = parts.filter((p) => !repeats(p, notSay) && (request || !isStale(p, said60)))
+  const onlyStale = parts.length > 0 && !fresh.length
+  if (fresh.length < parts.length) console.log(`Quité una muletilla: ${JSON.stringify(parts).slice(0, 100)}`)
+  parts = fresh
+  if (onlyStale && !request && !lost && !sticker && !reaction) {
+    const talk = render(history.slice(-6), notSay, tired).map((m) => (m.role === 'assistant' ? `tú: ${m.content}` : m.content)).join('\n')
+    const other = await ask(
+      `${prompt.live}\n\nEres "el bot de kevin": seco y sarcástico, español neutro, en minúsculas. Contesta el último mensaje con UNA frase corta (máximo 10 palabras) inventada para este momento: que hable de lo que acaban de decir o de algo que sabes de esa persona. Sin frases hechas, etiquetas ni emojis.`,
+      talk, 40, 0.9,
+    ).catch((err) => { if (preempted()) { undo(); throw err } return '' })
+    parts = splitMessages(cleanReply(other.replace(/\[+[^\]]*\]+/g, '').replace(/^\s*tú:\s*/i, ''))).filter((p) => !repeats(p, notSay) && !isStale(p, said60))
   }
   parts = await decent(parts, polite, notSay).catch((err) => { undo(); throw err })
   // Si no entendió, nada de texto inventado: solo el sticker (o un "¿qué?" si no tiene stickers).
