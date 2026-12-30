@@ -31,3 +31,14 @@ test('un fallo no repite el mensaje y hay pausa entre avisos', async () => {
   const y = setup({ gap: 1e6 }); y.put('1.json', {}); y.put('2.json', {}); await y.a.check(); await y.a.check(); assert.equal(y.sent.length, 1)
 })
 test('sin carpeta no hace nada', () => assert.equal(startAvisos({ dir: '' }), null))
+test('manda un .zip de la carpeta con su texto y luego lo borra', async () => {
+  const x = setup(); x.put('skill.zip', 'PK'); x.put('1.json', { group: 'Basurero', text: 'toma', file: 'skill.zip' })
+  await x.a.check()
+  const [jid, m] = x.sent[0]
+  assert.equal(jid, '2@g.us'); assert.equal(m.fileName, 'skill.zip'); assert.equal(m.caption, 'toma'); assert.equal(String(m.document), 'PK'); assert.deepEqual(x.left(), [])
+})
+test('un adjunto fuera de la carpeta, de otro tipo o que falta no se manda', async () => {
+  const x = setup(); x.put('1.json', { file: '../x.zip' }); x.put('2.json', { file: 'creds.json' }); x.put('3.json', { file: 'falta.zip' }); x.put('4.json', { file: null })
+  for (let i = 0; i < 5; i++) await x.a.check()
+  assert.equal(x.sent.length, 0); assert.deepEqual(x.left(), [])
+})
