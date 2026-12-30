@@ -6,7 +6,7 @@ import makeWASocket, {
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
 import { parseCommand, HELP } from './src/commands.js'
-import { imageToSticker, videoToSticker, animatedToSticker, imageToAnimatedSticker, extractAudio, MAX_SECONDS, MAX_ANIMATED } from './src/stickers.js'
+import { imageToSticker, videoToSticker, animatedToSticker, imageToAnimatedSticker, extractAudio, extractMp3, MAX_MP3_SECONDS, MAX_SECONDS, MAX_ANIMATED } from './src/stickers.js'
 import { addStickerMetadata, stickerSize } from './src/webp.js'
 import { sendSoundSticker, installSoundDecoder, soundOf } from './src/sound-sticker.js'
 
@@ -40,7 +40,7 @@ let sock
 let reconnectAttempt = 0
 let connected = false
 
-// Pasos pendientes por persona y chat: { step: 'media' | 'audio', options, media, expires }
+// Pasos pendientes por persona y chat: { step: 'media' | 'audio' | 'mp3', options, media, expires }
 const sessions = new Map()
 // Mensajes que mandó el bot, para no procesarlos como si fueran del usuario.
 const sentIds = new Set()
@@ -340,6 +340,22 @@ async function makeAudioSticker(msg, options, getImage, soundMedia) {
   })
 }
 
+// !mp3: el sonido de un link como archivo MP3 (documento, para que se descargue con su nombre).
+async function sendMp3(msg, url) {
+  await react(msg, '⏳')
+  await enqueueSticker('mp3', async () => {
+    const { buffer, kind, audio } = await downloadLink(url)
+    // TikTok de fotos: el sonido viene aparte.
+    const source = kind === 'image' ? audio : buffer
+    const sound = source ? await extractMp3(source) : null
+    if (!sound) throw new UserError('Ese link no tiene sonido.')
+    if (sound.tooLong) throw new UserError(`Eso dura más de ${MAX_MP3_SECONDS} segundos, mándame algo más corto.`)
+    const sent = await sock.sendMessage(msg.key.remoteJid, { document: sound.audio, mimetype: 'audio/mpeg', fileName: 'audio.mp3' }, { quoted: msg })
+    remember(sent?.key?.id)
+  })
+  await react(msg, '')
+}
+
 async function handleMessage(msg) {
   const content = normalizeMessageContent(msg.message)
   if (!content || !msg.key.remoteJid || msg.key.remoteJid === 'status@broadcast') return
@@ -433,8 +449,9 @@ async function handleMessage(msg) {
   // El archivo del mensaje citado solo cuenta con un comando o un paso en curso: responderle a un
   // sticker o foto del bot con texto es conversación, no un pedido de convertirlo.
   // Con un comando también sirve el link del mensaje al que responde o el que mandó justo antes.
-  const recentUrl = command?.action === 'sticker' ? takeLink(key) : null
-  const quotedUrl = command?.action === 'sticker' ? findUrl(textOf(normalizeMessageContent(contextOf(content)?.quotedMessage))) : null
+  const takesLink = ['sticker', 'mp3'].includes(command?.action)
+  const recentUrl = takesLink ? takeLink(key) : null
+  const quotedUrl = takesLink ? findUrl(textOf(normalizeMessageContent(contextOf(content)?.quotedMessage))) : null
   if (!command && !session) rememberLink(key, text)
   // El link junto al comando manda sobre el archivo citado; en !audio con archivo, el link es el sonido.
   const hasFile = ['image', 'video', 'gif'].includes(findMedia(msg, content, null)?.kind)
@@ -475,6 +492,17 @@ async function handleMessage(msg) {
   const save = (data) => sessions.set(key, { ...data, expires: Date.now() + SESSION_MS })
 
   try {
+    // !mp3: solo links; si no hay, se pide.
+    if (command?.action === 'mp3' || (session?.step === 'mp3' && !command)) {
+      const url = command ? command.url || quotedUrl || recentUrl : findUrl(text)
+      if (!url) {
+        save({ step: 'mp3' })
+        return await reply(msg, 'Envíame el *link* del video y te mando el sonido. Escribe *!cancelar* para salir.')
+      }
+      sessions.delete(key)
+      return await sendMp3(msg, url)
+    }
+
     // Paso 2 de !audio: ya tenemos la imagen y llega el audio.
     if (session?.step === 'audio' && !command) {
       // Un sticker con sonido (mandado o respondiéndole): se usa su audio.
@@ -544,7 +572,9 @@ async function handleMessage(msg) {
   } catch (err) {
     console.error('Error al crear el sticker:', err)
     await react(msg, '')
-    await reply(msg, err instanceof UserError || err instanceof LinkError ? err.message : 'Hubo un problema al crear el sticker. Prueba con otro archivo.')
+    await reply(msg, err instanceof UserError || err instanceof LinkError ? err.message
+      : command?.action === 'mp3' || session?.step === 'mp3' ? 'No pude sacar el sonido de ese link. Prueba con otro.'
+      : 'Hubo un problema al crear el sticker. Prueba con otro archivo.')
   }
 }
 

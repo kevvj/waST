@@ -340,3 +340,28 @@ export async function extractAudio(input) {
     return { audio, durationMs: Math.max(200, Math.min(durationMs, MAX_SECONDS * 1000)) }
   })
 }
+
+export const MAX_MP3_SECONDS = 40
+
+/** Sonido completo de un video o audio en MP3 (!mp3). null si no tiene sonido; { tooLong: true } si pasa de 40 s. */
+export async function extractMp3(input) {
+  return withTempDir(async (dir) => {
+    const src = path.join(dir, 'entrada')
+    const out = path.join(dir, 'audio.mp3')
+    await fs.writeFile(src, input)
+    let stderr
+    try {
+      // Se corta un poco después del límite: basta para saber que se pasa sin convertirlo todo.
+      ({ stderr } = await run(ffmpegPath, ['-y', '-i', src, '-t', String(MAX_MP3_SECONDS + 5), '-map', '0:a:0', '-vn',
+        '-c:a', 'libmp3lame', '-b:a', '192k', '-map_metadata', '-1', out], { maxBuffer: 10 * 1024 * 1024 }))
+    } catch (err) {
+      if (/matches no streams|does not contain any stream/i.test(err.stderr || '')) return null
+      throw err
+    }
+    const last = [...stderr.matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)].at(-1)
+    const seconds = last ? (+last[1]) * 3600 + (+last[2]) * 60 + parseFloat(last[3]) : 0
+    // Un segundo de margen: un video "de 40 s" suele durar 40,2.
+    if (seconds >= MAX_MP3_SECONDS + 1) return { tooLong: true }
+    return { audio: await fs.readFile(out) }
+  })
+}

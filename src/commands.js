@@ -16,6 +16,7 @@ export const HELP = [
   '*!sinfondo* – quita el fondo',
   '*!texto Hola* – con texto abajo (*!sinfondo Hola* también)',
   '*!audio* – sticker con el audio que quieras (respondiendo a un sticker, le cambia el sonido; también puedes usar el de otro sticker)',
+  '*!mp3* – solo el sonido de un link, como archivo (hasta 40 s) (DEMO)',
   '➕ Se pueden combinar: *!largo !mudo !full* (DEMO)',
   '*!cancelar* – cancela',
   '',
@@ -59,6 +60,9 @@ export function parseCommand(body = '') {
   if (delAdvice) return { action: 'delAdvice', n: Number(delAdvice[1]), explicit: true }
   const forget = raw.match(/^!olvida\s+(.+)$/is)
   if (forget) return { action: 'forget', word: forget[1], explicit: true }
+
+  // "!mp3 link", "link !mp3" o "!mp3" solo (el link se pide o es el que mandó antes).
+  if (/^!mp3(?=\s|$)/i.test(raw) || (/^[^!].*\s!mp3(?=\s|$)/is.test(raw) && findUrl(raw))) return { action: 'mp3', url: findUrl(raw), explicit: true }
 
   // "link !s": el link antes del comando vale igual que después.
   const after = raw.match(AFTER)
