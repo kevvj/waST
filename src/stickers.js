@@ -73,9 +73,9 @@ async function smallContent(input) {
 async function preparePng(input, { removeBg = false, text = '', whole = false, enlarge = false } = {}) {
   const buffer = removeBg ? await removeBackground(input) : input
   // Recorte cuadrado desde el centro: el lado corto se queda y el largo se recorta.
-  // Con !full (whole) no se recorta: cabe entera y lo que sobra queda transparente.
-  // Con !zoom se quita el borde transparente y se agranda sin deformar ni recortar.
-  const box = enlarge || whole ? await smallContent(buffer) : null
+  // Con !full (whole) no se recorta NI se quita el transparente: cabe entera con sus proporciones reales.
+  // Con !zoom (enlarge) se quita el borde transparente y se agranda sin deformar ni recortar.
+  const box = enlarge ? await smallContent(buffer) : null
   // !full/!zoom sin texto: sale con la forma del dibujo (lado largo de 512), sin relleno. En el celular un sticker
   // no cuadrado se ve con la misma altura que los demás pero más ancho (probado 20-dic-2026 con uno de 200x150).
   const fit = (whole || enlarge) && !text ? { fit: 'inside' }
@@ -238,7 +238,8 @@ export async function animatedToSticker(input, { whole = false, enlarge = false 
   const total = (meta.delay || []).reduce((a, b) => a + b, 0)
   if (!(meta.pages > 1) || total > MAX_SECONDS * 1000) return null
   // Un WebP ya listo (512x512 y que cabe) se reusa tal cual; un GIF siempre se recodifica a WebP.
-  const box = enlarge || whole ? await smallContent(input) : null
+  // Solo !zoom quita el transparente; !full conserva proporciones reales sin recortar.
+  const box = enlarge ? await smallContent(input) : null
   const ready = isWebp && (whole ? Math.max(meta.width, meta.pageHeight) === SIZE : meta.width === SIZE && meta.pageHeight === SIZE)
   if (!box && ready && input.length <= MAX_ANIMATED) return input
   const fit = whole || enlarge ? { fit: 'inside' } : { fit: 'cover', position: 'centre' }
@@ -264,7 +265,7 @@ export async function videoToSticker(input, { text = '', seconds, whole = false,
     const meta = await sharp(input, { animated: true }).metadata()
     const total = (meta.delay || []).reduce((a, b) => a + b, 0)
     if (meta.pages > 1 && total) webpFps = meta.pages / (total / 1000)
-    const box = enlarge || whole ? await smallContent(input) : null
+    const box = enlarge ? await smallContent(input) : null
     const source = sharp(input, { animated: true, pages: -1 })
     input = await (box ? source.extract(box) : source).gif().toBuffer()
   }

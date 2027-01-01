@@ -262,17 +262,19 @@ test('limpiar la máscara de la IA: lo blanco de adentro se queda, las manchas y
   assert.ok(rgba[(50 * W + 19) * 4] < 20, 'sin el blanco del fondo')
 })
 
-test('sticker cuadrado con franjas transparentes (como el de los ponis) → !zoom y !full le quitan las franjas', async () => {
+test('franjas transparentes (como el de los ponis): !zoom las quita y agranda; !full conserva las proporciones reales', async () => {
   // 512x512 con un dibujo de 512x170 en el medio y transparente arriba y abajo.
   const svg = `<svg width="512" height="512" xmlns="http://www.w3.org/2000/svg"><rect y="171" width="512" height="170" fill="#3a6"/></svg>`
   const banded = await sharp(Buffer.from(svg)).webp().toBuffer()
-  for (const opts of [{ enlarge: true }, { whole: true }]) {
-    const out = await imageToSticker(banded, opts)
-    const { width, height } = await sharp(out).metadata()
-    assert.strictEqual(width, SIZE, JSON.stringify(opts))
-    assert.ok(height > 160 && height < 190, `${JSON.stringify(opts)}: alto ${height}`)
-    assert.deepStrictEqual(stickerSize(out), { width, height })
-  }
+  // !zoom: quita las franjas y el dibujo sale con su forma (ancho 512, alto ~176).
+  const zoom = await imageToSticker(banded, { enlarge: true })
+  const zm = await sharp(zoom).metadata()
+  assert.strictEqual(zm.width, SIZE)
+  assert.ok(zm.height > 160 && zm.height < 190, `!zoom: alto ${zm.height}`)
+  assert.deepStrictEqual(stickerSize(zoom), { width: zm.width, height: zm.height })
+  // !full: NO recorta el transparente; mantiene el cuadro 512x512 con sus proporciones reales.
+  const full = await sharp(await imageToSticker(banded, { whole: true })).metadata()
+  assert.deepStrictEqual([full.width, full.height], [SIZE, SIZE], '!full conserva el cuadro con sus franjas')
   const plain = await sharp(await imageToSticker(banded)).metadata()
   assert.deepStrictEqual([plain.width, plain.height], [SIZE, SIZE]) // !s no cambia
 })
